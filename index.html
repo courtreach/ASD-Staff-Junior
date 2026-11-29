@@ -2483,6 +2483,11 @@
   @keyframes mbOut{to{opacity:0}}
   @keyframes mOut{to{transform:translateY(6px)}}
   #toast{transition:opacity .2s ease-out,transform .25s var(--ease-out)}
+  /* Typing boxes on a touch screen are 16px, so an iPhone no longer zooms into the page when one is tapped (29 Nov 2026).
+     Not the boxes typed onto a PDF page in the editor: their size follows the page. */
+  @media (pointer:coarse){
+    :is(input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]):not([type=file]),select,textarea):not(.pe-pg *):not(.pe-ta *):not(.pe-in *){font-size:16px!important}
+  }
   @media (prefers-reduced-motion:reduce){
     :where(button):active{scale:none}
     .modal-bg.show>.modal,.modal-bg.closing:not(.show)>.modal{animation:none}
@@ -29641,7 +29646,7 @@ window.dispatchEvent(new Event("firebase-ready"));
   // Also drives the auto-update prompt: this build carries a version stamp;
   // the app polls a tiny version.json on the server and, when it differs,
   // shows a "new version available" banner that reloads cleanly on tap.
-  window.APP_VERSION = "2026.11.29-1500";
+  window.APP_VERSION = "2026.11.29-2039";
   window.__APP_VER_PLACEHOLDER = ["__APP","_VERSION__"].join("");  // never matches the stamp
   (function(){
     function showUpdateBar(serverVer){
