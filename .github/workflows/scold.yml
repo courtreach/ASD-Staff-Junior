@@ -3,6 +3,8 @@
 # Only those files are fetched here (no captcha is ever touched by this job), ONE request at a time with a pause,
 # only OUTSIDE court hours. It backs off and stops for the night if the Court's site pushes back; it never rotates
 # addresses to evade a block. Nothing is kept on GitHub; logs show counts only.
+# Since 5 Dec 2026 two walkers side by side (owner: "add the second walker"): each takes its own half of the cases and
+# keeps its own progress, each still ONE request at a time. Walker 0 keeps the original progress and pack numbers.
 name: SC old records (from Record Helper)
 on:
   schedule:
@@ -16,17 +18,23 @@ on:
         default: ""
 permissions:
   contents: read
-concurrency:
-  group: scold
-  cancel-in-progress: false
 jobs:
   fetch:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1]
+    concurrency:
+      group: ${{ matrix.shard == 0 && 'scold' || format('scold-{0}', matrix.shard) }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 350
     env:
       GATEKEEPER_URL: https://gate.courtreach.app
       INGEST_KEY: ${{ secrets.INGEST_KEY }}
       PAUSE: "0.5"
+      SHARD: ${{ matrix.shard }}
+      SHARDS: "2"
     steps:
       - uses: actions/checkout@v4
       - name: Get the engine (kept privately in the gatekeeper, not in this public repo)
