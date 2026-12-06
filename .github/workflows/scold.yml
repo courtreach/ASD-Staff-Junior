@@ -3,13 +3,18 @@
 # Only those files are fetched here (no captcha is ever touched by this job), ONE request at a time with a pause,
 # only OUTSIDE court hours. It backs off and stops for the night if the Court's site pushes back; it never rotates
 # addresses to evade a block. Nothing is kept on GitHub; logs show counts only.
-# Since 5 Dec 2026 two walkers side by side (owner: "add the second walker"): each takes its own half of the cases and
-# keeps its own progress, each still ONE request at a time. Walker 0 keeps the original progress and pack numbers.
+# Since 6 Dec 2026 every paper is fetched ONCE (the Court lists a batch's papers under each case of the batch; other cases
+# get a reference), by four walkers side by side (owner: "i want more runs or more fetchers to be deployed to cover the
+# backlog"): a paper belongs to one walker, each walker still makes ONE request at a time, each keeps its own progress.
+# Three runs a night back to back (16:10, 21:40, 03:10 IST) and one on Saturday and Sunday mornings (08:40 IST); a run
+# that would reach court hours stops itself. The number of walkers must match SHARDS and must not change without a migration.
 name: SC old records (from Record Helper)
 on:
   schedule:
-    - cron: "45 11 * * *"
-    - cron: "15 20 * * *"
+    - cron: "40 10 * * *"
+    - cron: "10 16 * * *"
+    - cron: "40 21 * * *"
+    - cron: "10 3 * * 6,0"
   workflow_dispatch:
     inputs:
       limit:
@@ -23,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1]
+        shard: [0, 1, 2, 3]
     concurrency:
       group: ${{ matrix.shard == 0 && 'scold' || format('scold-{0}', matrix.shard) }}
       cancel-in-progress: false
@@ -34,7 +39,7 @@ jobs:
       INGEST_KEY: ${{ secrets.INGEST_KEY }}
       PAUSE: "0.5"
       SHARD: ${{ matrix.shard }}
-      SHARDS: "2"
+      SHARDS: "4"
     steps:
       - uses: actions/checkout@v4
       - name: Get the engine (kept privately in the gatekeeper, not in this public repo)
