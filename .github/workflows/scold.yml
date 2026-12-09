@@ -6,12 +6,19 @@
 # Since 6 Dec 2026 every paper is fetched ONCE (the Court lists a batch's papers under each case of the batch; other cases
 # get a reference), by four walkers side by side (owner: "i want more runs or more fetchers to be deployed to cover the
 # backlog"): a paper belongs to one walker, each walker still makes ONE request at a time, each keeps its own progress.
-# Three runs a night back to back (16:10, 21:40, 03:10 IST) and one on Saturday and Sunday mornings (08:40 IST); a run
-# that would reach court hours stops itself. The number of walkers must match SHARDS and must not change without a migration.
+# Since 9 Dec 2026 a run that ends with more to fetch starts the next one itself (owner: "yes, do it"), because GitHub's
+# timer starts runs late or not at all. It does NOT carry on when the Court is sitting or about to (09:00-16:00 IST on a
+# working day), when the Court's site pushed back (then no run fetches for 12 hours), when a walker failed, when little
+# is left, or after six in a row. The timer (16:10, 16:50, 18:20, 19:50, 21:40, 03:10 IST; Sat and Sun 08:40) only
+# starts the row again. A run that would reach court hours stops itself. The number of walkers must match SHARDS and
+# must not change without a migration.
 name: SC old records (from Record Helper)
 on:
   schedule:
     - cron: "40 10 * * *"
+    - cron: "20 11 * * *"
+    - cron: "50 12 * * *"
+    - cron: "20 14 * * *"
     - cron: "10 16 * * *"
     - cron: "40 21 * * *"
     - cron: "10 3 * * 6,0"
@@ -21,6 +28,10 @@ on:
         description: "Optional: only this many cases (a test)"
         required: false
         default: ""
+      chain:
+        description: "Set by the job itself: how many runs have carried on one from another"
+        required: false
+        default: "0"
 permissions:
   contents: read
 jobs:
@@ -42,19 +53,98 @@ jobs:
       SHARDS: "4"
     steps:
       - uses: actions/checkout@v4
+      - name: Hold off if the Court's site pushed back in the last 12 hours
+        id: hold
+        shell: bash
+        run: |
+          curl -sf -A "ASDC engine fetch" -X POST "$GATEKEEPER_URL/api/ingest/kvget" -H "X-Ingest-Key: $INGEST_KEY" \
+               -H "Content-Type: application/json" -d '{"key":"sci:rh:courtstop"}' -o hold.json
+          at=$(python3 -c "import json; v=str(json.load(open('hold.json')).get('value') or ''); print(int(v) if v.isdigit() else 0)")
+          rm -f hold.json
+          if [ $(( $(date +%s) - at )) -lt 43200 ]; then
+            echo "held: the Court's site pushed back less than 12 hours ago"
+            echo "yes=1" >> "$GITHUB_OUTPUT"
+          fi
       - name: Get the engine (kept privately in the gatekeeper, not in this public repo)
+        if: steps.hold.outputs.yes != '1'
         run: |
           curl -sf -A "ASDC engine fetch" -X POST "$GATEKEEPER_URL/api/ingest/kvget" -H "X-Ingest-Key: $INGEST_KEY" \
                -H "Content-Type: application/json" -d '{"key":"sci:engine"}' -o engine.json
           python3 -c "import json,base64; v=json.load(open('engine.json')).get('value'); assert v, 'engine missing in the gatekeeper'; open('engine.tgz','wb').write(base64.b64decode(v))"
           tar xzf engine.tgz && rm -f engine.json engine.tgz && echo "engine ready: $(ls scindex | wc -l) files"
       - uses: actions/setup-python@v5
+        if: steps.hold.outputs.yes != '1'
         with:
           python-version: "3.12"
       - run: pip install pymupdf==1.24.10 certifi
+        if: steps.hold.outputs.yes != '1'
       - name: Fetch the old records found so far
+        if: steps.hold.outputs.yes != '1'
+        shell: bash
         env:
           LIMIT: ${{ inputs.limit }}
         run: |
           cd scindex
-          case "$LIMIT" in ''|*[!0-9]*) python -u walk_old.py ;; *) python -u walk_old.py --limit "$LIMIT" ;; esac
+          case "$LIMIT" in ''|*[!0-9]*) python -u walk_old.py ;; *) python -u walk_old.py --limit "$LIMIT" ;; esac | tee "$RUNNER_TEMP/walk.log"
+      - name: Note whether there is more to do
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/walk.log"
+          flag=done
+          if [ ! -f "$log" ]; then
+            flag=stop
+          elif grep -q "^stopping for tonight" "$log"; then
+            flag=stop
+            curl -sf -A "ASDC engine fetch" -X POST "$GATEKEEPER_URL/api/ingest/kvput" -H "X-Ingest-Key: $INGEST_KEY" \
+                 -H "Content-Type: application/json" -d "{\"key\":\"sci:rh:courtstop\",\"value\":\"$(date +%s)\"}" > /dev/null
+          else
+            got=$(sed -nE 's/^this run \(walker [0-9]+\): [0-9]+ cases, ([0-9]+) papers fetched.*/\1/p' "$log" | tail -1)
+            if [ "${got:-0}" -ge 300 ]; then flag=more; fi
+          fi
+          echo "$flag" > "$RUNNER_TEMP/flag-$SHARD"
+          echo "walker $SHARD: $flag"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flag-${{ matrix.shard }}
+          path: ${{ runner.temp }}/flag-${{ matrix.shard }}
+          retention-days: 1
+          overwrite: true
+
+  again:
+    needs: fetch
+    if: ${{ success() && !inputs.limit }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: flag-*
+          merge-multiple: true
+          path: flags
+      - name: Start the next run if there is more to do and the Court is not sitting
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHAIN: ${{ inputs.chain }}
+        run: |
+          mkdir -p flags
+          chain=${CHAIN:-0}
+          case "$chain" in ''|*[!0-9]*) chain=0 ;; esac
+          if [ "$(find flags -type f | wc -l)" -ne 4 ] || grep -qx stop flags/*; then echo "not carrying on: a walker stopped"; exit 0; fi
+          if ! grep -qx more flags/*; then echo "not carrying on: little or nothing left to fetch"; exit 0; fi
+          if [ "$chain" -ge 6 ]; then echo "not carrying on: six in a row, the timer starts the next"; exit 0; fi
+          day=$(TZ=Asia/Kolkata date +%F)
+          dow=$(TZ=Asia/Kolkata date +%u)
+          hm=$((10#$(TZ=Asia/Kolkata date +%H%M)))
+          vacation=0
+          if [[ ! "$day" < "2026-12-19" && ! "$day" > "2027-01-02" ]]; then vacation=1; fi
+          if [ "$dow" -le 5 ] && [ "$vacation" = 0 ] && [ "$hm" -ge 900 ] && [ "$hm" -lt 1600 ]; then
+            echo "not carrying on: the Court is sitting or about to sit"; exit 0
+          fi
+          others=$(gh run list -R "$GITHUB_REPOSITORY" --workflow scold.yml --limit 20 --json databaseId,status \
+                   -q "[.[] | select(.status != \"completed\" and .databaseId != $GITHUB_RUN_ID)] | length")
+          if [ "$others" != "0" ]; then echo "not starting another: one is already waiting or under way"; exit 0; fi
+          gh workflow run scold.yml -R "$GITHUB_REPOSITORY" -f chain=$((chain + 1))
+          echo "next run started (number $((chain + 1)) in this row)"
