@@ -51,6 +51,9 @@ jobs:
       PAUSE: "0.5"
       SHARD: ${{ matrix.shard }}
       SHARDS: "4"
+      # walker 0 first files the helpers' case and caveat pages (up to 65 min), so it fetches for less, or the 350-minute
+      # limit cuts it off before its last save (9 Dec 2026: cut off 13 min short)
+      STOP_AFTER: ${{ matrix.shard == 0 && '16800' || '19200' }}
     steps:
       - uses: actions/checkout@v4
       - name: Hold off if the Court's site pushed back in the last 12 hours
